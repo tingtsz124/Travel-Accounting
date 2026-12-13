@@ -44,8 +44,8 @@ export default function Home() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [editingId, setEditingId] = useState(null);
+  const [isStatementManual, setIsStatementManual] = useState(false);
 
-  // 自訂類別與付款方式狀態
   const [customCategories, setCustomCategories] = useState([]);
   const [customPayments, setCustomPayments] = useState([]);
   const [isAddingNewCategory, setIsAddingNewCategory] = useState(false);
@@ -72,6 +72,7 @@ export default function Home() {
     item: '',
     currency: 'HKD',
     amount: '',
+    statementAmount: '',
     exchangeRate: '1.0',
     category: '未分類',
     date: todayStr,
@@ -169,7 +170,26 @@ export default function Home() {
     }));
   };
 
-  // 新增類別
+  // 金額變更：若未手動修改過帳單金額，即時同步填入
+  const handleAmountInputChange = (val) => {
+    setForm(prev => ({
+      ...prev,
+      amount: val,
+      statementAmount: !isStatementManual ? val : prev.statementAmount
+    }));
+  };
+
+  // 帳單金額手動變更
+  const handleStatementAmountChange = (val) => {
+    if (val === '') {
+      setIsStatementManual(false);
+      setForm(prev => ({ ...prev, statementAmount: prev.amount }));
+    } else {
+      setIsStatementManual(true);
+      setForm(prev => ({ ...prev, statementAmount: val }));
+    }
+  };
+
   const handleAddNewCategory = async () => {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
@@ -189,7 +209,6 @@ export default function Home() {
     setNewCategoryName('');
   };
 
-  // 新增付款方式
   const handleAddNewPayment = async () => {
     const trimmed = newPaymentName.trim();
     if (!trimmed) return;
@@ -209,15 +228,18 @@ export default function Home() {
     setNewPaymentName('');
   };
 
-  // 金額計算器運算邏輯
   const handleEvaluateAmount = () => {
     try {
-      // 僅允許數字與基本運算符號以策安全
       const sanitized = form.amount.replace(/[^0-9+\-*/().]/g, '');
       if (sanitized) {
         const result = Function('"use strict";return (' + sanitized + ')')();
         if (!isNaN(result)) {
-          setForm(prev => ({ ...prev, amount: String(Number(result.toFixed(2))) }));
+          const evaluatedStr = String(Number(result.toFixed(2)));
+          setForm(prev => ({
+            ...prev,
+            amount: evaluatedStr,
+            statementAmount: !isStatementManual ? evaluatedStr : prev.statementAmount
+          }));
         }
       }
     } catch (e) {
@@ -254,13 +276,13 @@ export default function Home() {
     const finalTripDate = isCustomTripDate ? customTripDate : form.tripDate;
     const rawAmt = parseFloat(form.amount) || 0;
     const sheetFormattedDate = formatSheetDate(form.date);
-
     const targetId = editingId || Date.now();
 
     const updatedExpenseItem = {
       id: targetId,
       ...form,
       amount: rawAmt,
+      statementAmount: form.statementAmount !== '' ? parseFloat(form.statementAmount) : '',
       amountHKD: parseFloat(calculatedHKD),
       date: sheetFormattedDate,
       tripDate: finalTripDate
@@ -283,11 +305,13 @@ export default function Home() {
       ...prev,
       item: '',
       amount: '',
+      statementAmount: '',
       category: '未分類',
       note: '',
       tripDate: finalTripDate
     }));
     setEditingId(null);
+    setIsStatementManual(false);
 
     if (isCustomTripDate) {
       setIsCustomTripDate(false);
@@ -336,11 +360,17 @@ export default function Home() {
       }
     }
 
+    const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
+      ? String(item.statementAmount)
+      : rawAmountVal;
+
     setEditingId(null);
+    setIsStatementManual(stmtVal !== rawAmountVal);
     setForm({
       item: item.item || '',
       currency: item.currency || 'HKD',
       amount: rawAmountVal,
+      statementAmount: stmtVal,
       exchangeRate: item.exchangeRate ? String(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
       category: item.category || '未分類',
       paymentMethod: item.paymentMethod || '現金',
@@ -366,11 +396,17 @@ export default function Home() {
       }
     }
 
+    const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
+      ? String(item.statementAmount)
+      : rawAmountVal;
+
     setEditingId(item.id);
+    setIsStatementManual(stmtVal !== rawAmountVal);
     setForm({
       item: item.item || '',
       currency: item.currency || 'HKD',
       amount: rawAmountVal,
+      statementAmount: stmtVal,
       exchangeRate: item.exchangeRate ? String(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
       category: item.category || '未分類',
       paymentMethod: item.paymentMethod || '現金',
@@ -385,10 +421,12 @@ export default function Home() {
 
   const cancelEditing = () => {
     setEditingId(null);
+    setIsStatementManual(false);
     setForm(prev => ({
       ...prev,
       item: '',
       amount: '',
+      statementAmount: '',
       category: '未分類',
       note: ''
     }));
@@ -551,7 +589,6 @@ export default function Home() {
     <div style={{ minHeight: '100vh', backgroundColor: '#f6f3ed', padding: '16px 12px', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
       <div style={{ maxWidth: '520px', margin: '0 auto' }}>
         
-        {/* 頁面標題 */}
         <div style={{ textAlign: 'center', margin: '10px 0 20px 0' }}>
           <h1 style={{ fontSize: '20px', fontWeight: '700', color: '#4a3525', letterSpacing: '-0.02em', margin: 0 }}>
             ☕ 旅行與消費記帳
@@ -559,7 +596,6 @@ export default function Home() {
           <p style={{ fontSize: '12px', color: '#8c7663', marginTop: '4px' }}>溫暖木質風格 • 輕鬆紀錄每筆花費</p>
         </div>
 
-        {/* 新增/編輯消費表單 */}
         <form onSubmit={handleSubmit} style={{ backgroundColor: '#fdfbf7', padding: '20px', borderRadius: '20px', marginBottom: '20px', boxShadow: '0 4px 15px rgba(92, 64, 51, 0.05)', border: editingId ? '2px solid #a0522d' : '1px solid #ece4d8' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
             <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '600', color: '#4a3525' }}>
@@ -579,7 +615,6 @@ export default function Home() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <input placeholder="項目名稱 (例如: 咖啡 / 門票)" value={form.item} onChange={e => setForm({...form, item: e.target.value})} required style={inputStyle} />
             
-            {/* 幣別與金額欄位 (含計算器 = 按鈕) */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px' }}>
               <select value={form.currency} onChange={e => handleCurrencyChange(e.target.value)} style={inputStyle}>
                 {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
@@ -589,7 +624,7 @@ export default function Home() {
                   type="text" 
                   placeholder="金額 (支援 100+50)" 
                   value={form.amount} 
-                  onChange={e => setForm({...form, amount: e.target.value})} 
+                  onChange={e => handleAmountInputChange(e.target.value)} 
                   required 
                   style={{ ...inputStyle, flex: 1 }} 
                 />
@@ -604,6 +639,16 @@ export default function Home() {
               </div>
             </div>
 
+            {/* 帳單金額 (非必填、自動帶入、可手動修改) */}
+            <input
+              type="number"
+              step="0.01"
+              placeholder="帳單金額 (選填，自動帶入金額，可手動修改)"
+              value={form.statementAmount}
+              onChange={e => handleStatementAmountChange(e.target.value)}
+              style={inputStyle}
+            />
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'center' }}>
               <input type="number" step="0.0001" placeholder="匯率" value={form.exchangeRate} onChange={e => setForm({...form, exchangeRate: e.target.value})} style={inputStyle} />
               <div style={{ backgroundColor: '#f5efe6', border: '1px solid #e0d5c1', padding: '10px', borderRadius: '10px', fontWeight: '600', fontSize: '12px', color: '#735238', textAlign: 'center' }}>
@@ -616,9 +661,7 @@ export default function Home() {
               </div>
             </div>
 
-            {/* 類別與付款方式選擇 */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              {/* 類別選擇 */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <select 
                   value={isAddingNewCategory ? 'ADD_NEW' : form.category} 
@@ -657,7 +700,6 @@ export default function Home() {
                 )}
               </div>
 
-              {/* 付款方式選擇 (支援新增) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <select 
                   value={isAddingNewPayment ? 'ADD_NEW' : form.paymentMethod} 
@@ -724,7 +766,6 @@ export default function Home() {
               )}
             </div>
 
-            {/* 日期欄位 (附帶「今天」快捷按鈕) 與目的地 */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                 <input type="date" value={form.date} onChange={e => setForm({...form, date: e.target.value})} style={{ ...inputStyle, flex: 1 }} />
@@ -763,7 +804,6 @@ export default function Home() {
           </div>
         </form>
 
-        {/* 消費概覽與統計 */}
         <div style={{ 
           backgroundColor: '#f5efe6', 
           border: '1px solid #e6dcce',
@@ -818,7 +858,6 @@ export default function Home() {
           </div>
         </div>
 
-        {/* 明細列表 */}
         <div style={{ backgroundColor: '#fdfbf7', padding: '20px', borderRadius: '20px', boxShadow: '0 4px 15px rgba(92, 64, 51, 0.05)', border: '1px solid #ece4d8' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <div>
@@ -836,7 +875,6 @@ export default function Home() {
             </button>
           </div>
 
-          {/* 類別 Filter */}
           <div style={{ marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px dashed #e2d7c7' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
               <span style={{ fontSize: '12px', color: '#8c7663', fontWeight: '600' }}>🔍 依類別篩選 (點擊可多選)：</span>
@@ -920,6 +958,9 @@ export default function Home() {
                           <span style={{ backgroundColor: '#efe9e0', color: '#5c4033', padding: '1px 6px', borderRadius: '4px' }}>{e.category}</span>
                           <span style={{ backgroundColor: '#f5efe6', color: '#735238', padding: '1px 6px', borderRadius: '4px' }}>{e.paymentMethod}</span>
                           {e.destination && <span>• {e.destination}</span>}
+                          {e.statementAmount !== '' && e.statementAmount !== undefined && e.statementAmount !== null && (
+                            <span style={{ backgroundColor: '#fdf3e7', color: '#a0522d', padding: '1px 6px', borderRadius: '4px' }}>帳單: {e.statementAmount}</span>
+                          )}
                         </div>
                       </div>
 
