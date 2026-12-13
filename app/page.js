@@ -38,6 +38,28 @@ const WOOD_COLORS = [
   '#b8860b', '#cd853f', '#d2a679', '#966f33', '#b38b6d'
 ];
 
+// 安全字串轉換，避免非字串型別呼叫字串方法時報錯
+const safeStr = (val) => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') return JSON.stringify(val);
+  return String(val);
+};
+
+// 統一顯示為 YYYY/MM/DD
+const formatDisplayDate = (dateVal) => {
+  if (!dateVal) return '';
+  const str = safeStr(dateVal).trim();
+  const match = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (match) {
+    return `${match[1]}/${String(match[2]).padStart(2, '0')}/${String(match[3]).padStart(2, '0')}`;
+  }
+  const parsed = new Date(str);
+  if (!isNaN(parsed.getTime())) {
+    return `${parsed.getFullYear()}/${String(parsed.getMonth() + 1).padStart(2, '0')}/${String(parsed.getDate()).padStart(2, '0')}`;
+  }
+  return str;
+};
+
 export default function Home() {
   const [expenses, setExpenses] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -82,19 +104,21 @@ export default function Home() {
   });
 
   const allCategories = useMemo(() => {
-    const customList = customCategories.map(name => {
+    const customList = (Array.isArray(customCategories) ? customCategories : []).map(rawName => {
+      const name = safeStr(rawName).trim();
       let icon = '🏷️';
       if (name.includes('飛機') || name.includes('機票')) icon = '✈️';
       else if (name.includes('車') || name.includes('交通')) icon = '🚖';
       else if (name.includes('食') || name.includes('餐') || name.includes('啡')) icon = '🍽️';
       else if (name.includes('買') || name.includes('購')) icon = '🛍️';
       return { name, icon };
-    });
+    }).filter(c => c.name);
     return [...DEFAULT_CATEGORIES, ...customList];
   }, [customCategories]);
 
   const allPaymentMethods = useMemo(() => {
-    return [...DEFAULT_PAYMENT_METHODS, ...customPayments];
+    const customList = (Array.isArray(customPayments) ? customPayments : []).map(p => safeStr(p).trim()).filter(Boolean);
+    return [...DEFAULT_PAYMENT_METHODS, ...customList];
   }, [customPayments]);
 
   const fetchFromGoogleSheet = async () => {
@@ -104,11 +128,24 @@ export default function Home() {
       const res = await fetch(GOOGLE_SCRIPT_URL);
       const data = await res.json();
       
-      if (data && data.expenses) {
-        setExpenses(data.expenses.reverse());
-        if (data.defaultRates) setDefaultRates(data.defaultRates);
-        if (data.customCategories) setCustomCategories(data.customCategories);
-        if (data.customPayments) setCustomPayments(data.customPayments);
+      if (data && Array.isArray(data.expenses)) {
+        const normalizedExpenses = data.expenses.map((exp, idx) => ({
+          ...exp,
+          item: safeStr(exp.item),
+          currency: safeStr(exp.currency || 'HKD'),
+          category: safeStr(exp.category || '未分類'),
+          date: formatDisplayDate(exp.date),
+          paymentMethod: safeStr(exp.paymentMethod || '現金'),
+          statementAmount: (exp.statementAmount !== '' && exp.statementAmount !== null && exp.statementAmount !== undefined) ? safeStr(exp.statementAmount) : '',
+          note: safeStr(exp.note),
+          destination: safeStr(exp.destination),
+          tripDate: safeStr(exp.tripDate).trim(),
+          id: exp.id ? safeStr(exp.id) : `row_${idx}`
+        }));
+        setExpenses(normalizedExpenses.reverse());
+        if (data.defaultRates && typeof data.defaultRates === 'object') setDefaultRates(data.defaultRates);
+        if (Array.isArray(data.customCategories)) setCustomCategories(data.customCategories);
+        if (Array.isArray(data.customPayments)) setCustomPayments(data.customPayments);
       }
     } catch (err) {
       console.warn('同步雲端資料失敗:', err);
@@ -152,7 +189,7 @@ export default function Home() {
   };
 
   const uniqueTripDates = useMemo(() => {
-    const dates = expenses.map(e => e.tripDate).filter(Boolean);
+    const dates = expenses.map(e => safeStr(e.tripDate).trim()).filter(Boolean);
     return Array.from(new Set(dates));
   }, [expenses]);
 
@@ -209,7 +246,7 @@ export default function Home() {
 
   const evalMathExpr = (rawVal) => {
     try {
-      const sanitized = String(rawVal || '').replace(/[^0-9+\-*/().]/g, '');
+      const sanitized = safeStr(rawVal).replace(/[^0-9+\-*/().]/g, '');
       if (!sanitized) return '';
       const result = Function('"use strict";return (' + sanitized + ')')();
       if (typeof result === 'number' && !isNaN(result) && isFinite(result)) {
@@ -228,10 +265,9 @@ export default function Home() {
     }
   };
 
-  // 點擊按鈕才把金額欄位的數值放進帳單金額
   const handleFillStatementAmount = () => {
     const evaluatedStr = evalMathExpr(form.amount);
-    const targetVal = evaluatedStr !== '' ? evaluatedStr : String(parseFloat(form.amount) || '');
+    const targetVal = evaluatedStr !== '' ? evaluatedStr : (isNaN(parseFloat(form.amount)) ? '' : String(parseFloat(form.amount)));
     if (targetVal !== '') {
       setForm(prev => ({ ...prev, statementAmount: targetVal }));
     }
@@ -247,16 +283,24 @@ export default function Home() {
     return (actualAmount * rate).toFixed(2);
   }, [actualAmount, form.exchangeRate]);
 
-  const formatSheetDate = (dateVal) => {
-    if (!dateVal) return '';
-    const parts = dateVal.replace(/-/g, '/').split('/');
-    if (parts.length === 3) {
-      const y = parts[0];
-      const m = parts[1].padStart(2, '0');
-      const d = parts[2].padStart(2, '0');
-      return `${y}/${m}/${d}`;
+  const formatDateForInput = (dateStr) => {
+    if (!dateStr) return todayStr;
+    const str = safeStr(dateStr).trim();
+    const slashOrDash = str.replace(/\//g, '-').split('-');
+    if (slashOrDash.length === 3 && slashOrDash[0].length === 4) {
+      const year = slashOrDash[0];
+      const month = slashOrDash[1].padStart(2, '0');
+      const day = slashOrDash[2].padStart(2, '0');
+      return `${year}-${month}-${day}`;
     }
-    return dateVal;
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+      const year = parsed.getFullYear();
+      const month = String(parsed.getMonth() + 1).padStart(2, '0');
+      const day = String(parsed.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
+    return todayStr;
   };
 
   const handleSubmit = async (e) => {
@@ -265,21 +309,21 @@ export default function Home() {
 
     const finalTripDate = isCustomTripDate ? customTripDate : form.tripDate;
     const rawAmt = parseFloat(form.amount) || 0;
-    const sheetFormattedDate = formatSheetDate(form.date);
-    const targetId = editingId || Date.now();
+    const sheetFormattedDate = formatDisplayDate(form.date);
+    const targetId = editingId || String(Date.now());
 
     const updatedExpenseItem = {
       id: targetId,
       ...form,
       amount: rawAmt,
-      statementAmount: form.statementAmount !== '' ? parseFloat(form.statementAmount) : '',
+      statementAmount: form.statementAmount !== '' && !isNaN(parseFloat(form.statementAmount)) ? parseFloat(form.statementAmount) : '',
       amountHKD: parseFloat(calculatedHKD),
       date: sheetFormattedDate,
       tripDate: finalTripDate
     };
 
     if (editingId) {
-      setExpenses(prev => prev.map(e => e.id === editingId ? updatedExpenseItem : e));
+      setExpenses(prev => prev.map(item => item.id === editingId ? updatedExpenseItem : item));
     } else {
       setExpenses(prev => [updatedExpenseItem, ...prev]);
     }
@@ -324,47 +368,34 @@ export default function Home() {
     }
   };
 
-  const formatDateForInput = (dateStr) => {
-    if (!dateStr) return todayStr;
-    const parts = dateStr.replace(/\//g, '-').split('-');
-    if (parts.length === 3) {
-      const year = parts[0];
-      const month = parts[1].padStart(2, '0');
-      const day = parts[2].padStart(2, '0');
-      return `${year}-${month}-${day}`;
+  const extractRawAmount = (item) => {
+    if (item.amount === undefined || item.amount === null) return '';
+    const strAmt = safeStr(item.amount);
+    if (strAmt.startsWith('=')) {
+      return strAmt.replace('=', '').split('/')[0];
     }
-    return dateStr;
+    const numAmt = parseFloat(strAmt) || 0;
+    return item.category === 'Share' ? String(numAmt * 2) : String(numAmt);
   };
 
   const handleCopyExpenseToForm = (item, e) => {
     if (e) e.stopPropagation();
-    let rawAmountVal = '';
-    if (item.amount !== undefined && item.amount !== null) {
-      const strAmt = String(item.amount);
-      if (strAmt.startsWith('=')) {
-        rawAmountVal = strAmt.replace('=', '').split('/')[0];
-      } else {
-        const numAmt = parseFloat(strAmt) || 0;
-        rawAmountVal = item.category === 'Share' ? String(numAmt * 2) : String(numAmt);
-      }
-    }
-
     const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
-      ? String(item.statementAmount)
+      ? safeStr(item.statementAmount)
       : '';
 
     setEditingId(null);
     setForm({
-      item: item.item || '',
-      currency: item.currency || 'HKD',
-      amount: rawAmountVal,
+      item: safeStr(item.item),
+      currency: safeStr(item.currency || 'HKD'),
+      amount: extractRawAmount(item),
       statementAmount: stmtVal,
-      exchangeRate: item.exchangeRate ? String(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
-      category: item.category || '未分類',
-      paymentMethod: item.paymentMethod || '現金',
-      note: item.note || '',
-      destination: item.destination || '',
-      tripDate: item.tripDate || form.tripDate,
+      exchangeRate: item.exchangeRate ? safeStr(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
+      category: safeStr(item.category || '未分類'),
+      paymentMethod: safeStr(item.paymentMethod || '現金'),
+      note: safeStr(item.note),
+      destination: safeStr(item.destination),
+      tripDate: safeStr(item.tripDate || form.tripDate),
       date: formatDateForInput(item.date)
     });
 
@@ -373,33 +404,22 @@ export default function Home() {
 
   const handleEditExpenseItem = (item, e) => {
     if (e) e.stopPropagation();
-    let rawAmountVal = '';
-    if (item.amount !== undefined && item.amount !== null) {
-      const strAmt = String(item.amount);
-      if (strAmt.startsWith('=')) {
-        rawAmountVal = strAmt.replace('=', '').split('/')[0];
-      } else {
-        const numAmt = parseFloat(strAmt) || 0;
-        rawAmountVal = item.category === 'Share' ? String(numAmt * 2) : String(numAmt);
-      }
-    }
-
     const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
-      ? String(item.statementAmount)
+      ? safeStr(item.statementAmount)
       : '';
 
     setEditingId(item.id);
     setForm({
-      item: item.item || '',
-      currency: item.currency || 'HKD',
-      amount: rawAmountVal,
+      item: safeStr(item.item),
+      currency: safeStr(item.currency || 'HKD'),
+      amount: extractRawAmount(item),
       statementAmount: stmtVal,
-      exchangeRate: item.exchangeRate ? String(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
-      category: item.category || '未分類',
-      paymentMethod: item.paymentMethod || '現金',
-      note: item.note || '',
-      destination: item.destination || '',
-      tripDate: item.tripDate || form.tripDate,
+      exchangeRate: item.exchangeRate ? safeStr(item.exchangeRate) : (defaultRates[item.currency] || '1.0'),
+      category: safeStr(item.category || '未分類'),
+      paymentMethod: safeStr(item.paymentMethod || '現金'),
+      note: safeStr(item.note),
+      destination: safeStr(item.destination),
+      tripDate: safeStr(item.tripDate || form.tripDate),
       date: formatDateForInput(item.date)
     });
 
@@ -430,7 +450,7 @@ export default function Home() {
 
   const filteredByTripExpenses = useMemo(() => {
     if (filterTripDate === 'ALL') return expenses;
-    return expenses.filter(e => e.tripDate === filterTripDate);
+    return expenses.filter(e => safeStr(e.tripDate).trim() === filterTripDate);
   }, [expenses, filterTripDate]);
 
   const finalFilteredExpenses = useMemo(() => {
@@ -441,7 +461,7 @@ export default function Home() {
   const parseExpenseAmount = (e) => {
     let amtNum = 0;
     let origNum = 0;
-    const strAmt = String(e.amount || '');
+    const strAmt = safeStr(e.amount);
 
     if (strAmt.startsWith('=')) {
       const expr = strAmt.replace('=', '');
@@ -487,7 +507,7 @@ export default function Home() {
   const categoryData = useMemo(() => {
     const map = {};
     personalExpenses.forEach(e => {
-      const cat = e.category || '未分類';
+      const cat = safeStr(e.category) || '未分類';
       map[cat] = (map[cat] || 0) + parseExpenseAmount(e).hkdVal;
     });
 
@@ -528,7 +548,7 @@ export default function Home() {
 
             const largeArcFlag = slice.percent > 50 ? 1 : 0;
 
-            if (slice.percent === 100) {
+            if (slice.percent >= 99.99) {
               return <circle key={i} cx="0" cy="0" r="1" fill={WOOD_COLORS[i % WOOD_COLORS.length]} />;
             }
 
@@ -625,7 +645,6 @@ export default function Home() {
               </div>
             </div>
 
-            {/* 帳單金額：完全可自由清空/修改，按按鈕才將金額放入 */}
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 type="text"
@@ -929,13 +948,13 @@ export default function Home() {
           ) : (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {paginatedExpenses.map((e) => {
+                {paginatedExpenses.map((e, idx) => {
                   const { amtNum, origNum, hkdVal } = parseExpenseAmount(e);
                   const isShare = e.category === 'Share';
 
                   return (
                     <div 
-                      key={e.id || Math.random()} 
+                      key={e.id || idx} 
                       onClick={(evt) => handleCopyExpenseToForm(e, evt)}
                       title="點擊以複製此筆資料到新增表單"
                       style={{ 
