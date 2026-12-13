@@ -982,10 +982,7 @@ export default function Home() {
                           <span>•</span>
                           <span style={{ backgroundColor: '#efe9e0', color: '#5c4033', padding: '1px 6px', borderRadius: '4px' }}>{e.category}</span>
                           <span style={{ backgroundColor: '#f5efe6', color: '#735238', padding: '1px 6px', borderRadius: '4px' }}>{e.paymentMethod}</span>
-                          {e.destination && <span>• {e.destination}</span>}
-                          {e.statementAmount !== '' && e.statementAmount !== undefined && e.statementAmount !== null && (
-                            <span style={{ backgroundColor: '#fdf3e7', color: '#a0522d', padding: '1px 6px', borderRadius: '4px' }}>帳單: {e.statementAmount}</span>
-                          )}
+                          {e.destination && <span>• {e.destination}</span>}                      
                         </div>
                       </div>
 
