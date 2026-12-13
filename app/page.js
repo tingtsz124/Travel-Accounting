@@ -44,7 +44,6 @@ export default function Home() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [editingId, setEditingId] = useState(null);
-  const [isStatementManual, setIsStatementManual] = useState(false);
 
   const [customCategories, setCustomCategories] = useState([]);
   const [customPayments, setCustomPayments] = useState([]);
@@ -170,26 +169,6 @@ export default function Home() {
     }));
   };
 
-  // 金額變更：若未手動修改過帳單金額，即時同步填入
-  const handleAmountInputChange = (val) => {
-    setForm(prev => ({
-      ...prev,
-      amount: val,
-      statementAmount: !isStatementManual ? val : prev.statementAmount
-    }));
-  };
-
-  // 帳單金額手動變更
-  const handleStatementAmountChange = (val) => {
-    if (val === '') {
-      setIsStatementManual(false);
-      setForm(prev => ({ ...prev, statementAmount: prev.amount }));
-    } else {
-      setIsStatementManual(true);
-      setForm(prev => ({ ...prev, statementAmount: val }));
-    }
-  };
-
   const handleAddNewCategory = async () => {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
@@ -228,22 +207,33 @@ export default function Home() {
     setNewPaymentName('');
   };
 
-  const handleEvaluateAmount = () => {
+  const evalMathExpr = (rawVal) => {
     try {
-      const sanitized = form.amount.replace(/[^0-9+\-*/().]/g, '');
-      if (sanitized) {
-        const result = Function('"use strict";return (' + sanitized + ')')();
-        if (!isNaN(result)) {
-          const evaluatedStr = String(Number(result.toFixed(2)));
-          setForm(prev => ({
-            ...prev,
-            amount: evaluatedStr,
-            statementAmount: !isStatementManual ? evaluatedStr : prev.statementAmount
-          }));
-        }
+      const sanitized = String(rawVal || '').replace(/[^0-9+\-*/().]/g, '');
+      if (!sanitized) return '';
+      const result = Function('"use strict";return (' + sanitized + ')')();
+      if (typeof result === 'number' && !isNaN(result) && isFinite(result)) {
+        return String(Number(result.toFixed(2)));
       }
+      return '';
     } catch (e) {
-      // 算式有誤則不處理
+      return '';
+    }
+  };
+
+  const handleEvaluateAmount = () => {
+    const evaluatedStr = evalMathExpr(form.amount);
+    if (evaluatedStr !== '') {
+      setForm(prev => ({ ...prev, amount: evaluatedStr }));
+    }
+  };
+
+  // 點擊按鈕才把金額欄位的數值放進帳單金額
+  const handleFillStatementAmount = () => {
+    const evaluatedStr = evalMathExpr(form.amount);
+    const targetVal = evaluatedStr !== '' ? evaluatedStr : String(parseFloat(form.amount) || '');
+    if (targetVal !== '') {
+      setForm(prev => ({ ...prev, statementAmount: targetVal }));
     }
   };
 
@@ -311,7 +301,6 @@ export default function Home() {
       tripDate: finalTripDate
     }));
     setEditingId(null);
-    setIsStatementManual(false);
 
     if (isCustomTripDate) {
       setIsCustomTripDate(false);
@@ -362,10 +351,9 @@ export default function Home() {
 
     const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
       ? String(item.statementAmount)
-      : rawAmountVal;
+      : '';
 
     setEditingId(null);
-    setIsStatementManual(stmtVal !== rawAmountVal);
     setForm({
       item: item.item || '',
       currency: item.currency || 'HKD',
@@ -398,10 +386,9 @@ export default function Home() {
 
     const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
       ? String(item.statementAmount)
-      : rawAmountVal;
+      : '';
 
     setEditingId(item.id);
-    setIsStatementManual(stmtVal !== rawAmountVal);
     setForm({
       item: item.item || '',
       currency: item.currency || 'HKD',
@@ -421,7 +408,6 @@ export default function Home() {
 
   const cancelEditing = () => {
     setEditingId(null);
-    setIsStatementManual(false);
     setForm(prev => ({
       ...prev,
       item: '',
@@ -624,7 +610,7 @@ export default function Home() {
                   type="text" 
                   placeholder="金額 (支援 100+50)" 
                   value={form.amount} 
-                  onChange={e => handleAmountInputChange(e.target.value)} 
+                  onChange={e => setForm({...form, amount: e.target.value})} 
                   required 
                   style={{ ...inputStyle, flex: 1 }} 
                 />
@@ -639,15 +625,35 @@ export default function Home() {
               </div>
             </div>
 
-            {/* 帳單金額 (非必填、自動帶入、可手動修改) */}
-            <input
-              type="number"
-              step="0.01"
-              placeholder="帳單金額 (選填，自動帶入金額，可手動修改)"
-              value={form.statementAmount}
-              onChange={e => handleStatementAmountChange(e.target.value)}
-              style={inputStyle}
-            />
+            {/* 帳單金額：完全可自由清空/修改，按按鈕才將金額放入 */}
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="帳單金額 (選填，可手動輸入或按右側帶入)"
+                value={form.statementAmount}
+                onChange={e => setForm({...form, statementAmount: e.target.value})}
+                style={{ ...inputStyle, flex: 1 }}
+              />
+              <button
+                type="button"
+                onClick={handleFillStatementAmount}
+                title="將金額欄數值放入帳單金額"
+                style={{
+                  background: '#efe9e0',
+                  border: '1px solid #d2b48c',
+                  borderRadius: '10px',
+                  padding: '10px 10px',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  color: '#5c4033',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                帶入金額
+              </button>
+            </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'center' }}>
               <input type="number" step="0.0001" placeholder="匯率" value={form.exchangeRate} onChange={e => setForm({...form, exchangeRate: e.target.value})} style={inputStyle} />
@@ -938,7 +944,7 @@ export default function Home() {
                         backgroundColor: editingId === e.id ? '#fdf3e7' : '#ffffff', 
                         border: editingId === e.id ? '2px solid #a0522d' : '1px solid #eee6db', 
                         display: 'flex', 
-                        justify: 'space-between', 
+                        justifyContent: 'space-between', 
                         alignItems: 'center',
                         gap: '12px',
                         cursor: 'pointer',
