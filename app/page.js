@@ -2,6 +2,8 @@
 import { useState, useEffect, useMemo } from 'react';
 
 const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxPylNFwH94mMWD0PEhxVzCVQkIffukv28r5GcxosiBvDdcQrZRlVSnWsv-yFrUvnaHvQ/exec';
+const CACHE_KEY_EXPENSES = 'cached_expenses_v1';
+const CACHE_KEY_META = 'cached_meta_v1';
 
 const CURRENCIES = ['HKD', 'MOP', 'KRW', 'JPY', 'TWD', 'RMB', 'MYR', 'SGD'];
 
@@ -38,14 +40,12 @@ const WOOD_COLORS = [
   '#b8860b', '#cd853f', '#d2a679', '#966f33', '#b38b6d'
 ];
 
-// 安全字串轉換，避免非字串型別呼叫字串方法時報錯
 const safeStr = (val) => {
   if (val === null || val === undefined) return '';
   if (typeof val === 'object') return JSON.stringify(val);
   return String(val);
 };
 
-// 統一顯示為 YYYY/MM/DD
 const formatDisplayDate = (dateVal) => {
   if (!dateVal) return '';
   const str = safeStr(dateVal).trim();
@@ -58,6 +58,20 @@ const formatDisplayDate = (dateVal) => {
     return `${parsed.getFullYear()}/${String(parsed.getMonth() + 1).padStart(2, '0')}/${String(parsed.getDate()).padStart(2, '0')}`;
   }
   return str;
+};
+
+const saveExpensesCache = (list) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CACHE_KEY_EXPENSES, JSON.stringify(list));
+  } catch (_) {}
+};
+
+const saveMetaCache = (meta) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CACHE_KEY_META, JSON.stringify(meta));
+  } catch (_) {}
 };
 
 export default function Home() {
@@ -123,11 +137,31 @@ export default function Home() {
 
   const fetchFromGoogleSheet = async () => {
     if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL === 'YOUR_GOOGLE_SCRIPT_URL') return;
+
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedExp = localStorage.getItem(CACHE_KEY_EXPENSES);
+        if (cachedExp) {
+          const parsedExp = JSON.parse(cachedExp);
+          if (Array.isArray(parsedExp) && parsedExp.length > 0) {
+            setExpenses(prev => (prev.length === 0 ? parsedExp : prev));
+          }
+        }
+        const cachedMeta = localStorage.getItem(CACHE_KEY_META);
+        if (cachedMeta) {
+          const parsedMeta = JSON.parse(cachedMeta);
+          if (parsedMeta.defaultRates) setDefaultRates(parsedMeta.defaultRates);
+          if (Array.isArray(parsedMeta.customCategories)) setCustomCategories(parsedMeta.customCategories);
+          if (Array.isArray(parsedMeta.customPayments)) setCustomPayments(parsedMeta.customPayments);
+        }
+      } catch (_) {}
+    }
+
     setIsLoading(true);
     try {
       const res = await fetch(GOOGLE_SCRIPT_URL);
       const data = await res.json();
-      
+
       if (data && Array.isArray(data.expenses)) {
         const normalizedExpenses = data.expenses.map((exp, idx) => ({
           ...exp,
@@ -136,16 +170,31 @@ export default function Home() {
           category: safeStr(exp.category || '未分類'),
           date: formatDisplayDate(exp.date),
           paymentMethod: safeStr(exp.paymentMethod || '現金'),
-          statementAmount: (exp.statementAmount !== '' && exp.statementAmount !== null && exp.statementAmount !== undefined) ? safeStr(exp.statementAmount) : '',
+          statementAmount:
+            exp.statementAmount !== '' && exp.statementAmount !== null && exp.statementAmount !== undefined
+              ? safeStr(exp.statementAmount)
+              : '',
           note: safeStr(exp.note),
           destination: safeStr(exp.destination),
           tripDate: safeStr(exp.tripDate).trim(),
           id: exp.id ? safeStr(exp.id) : `row_${idx}`
-        }));
-        setExpenses(normalizedExpenses.reverse());
-        if (data.defaultRates && typeof data.defaultRates === 'object') setDefaultRates(data.defaultRates);
-        if (Array.isArray(data.customCategories)) setCustomCategories(data.customCategories);
-        if (Array.isArray(data.customPayments)) setCustomPayments(data.customPayments);
+        })).reverse();
+
+        setExpenses(normalizedExpenses);
+        saveExpensesCache(normalizedExpenses);
+
+        const nextRates = (data.defaultRates && typeof data.defaultRates === 'object') ? data.defaultRates : defaultRates;
+        const nextCats = Array.isArray(data.customCategories) ? data.customCategories : customCategories;
+        const nextPays = Array.isArray(data.customPayments) ? data.customPayments : customPayments;
+
+        setDefaultRates(nextRates);
+        setCustomCategories(nextCats);
+        setCustomPayments(nextPays);
+        saveMetaCache({
+          defaultRates: nextRates,
+          customCategories: nextCats,
+          customPayments: nextPays
+        });
       }
     } catch (err) {
       console.warn('同步雲端資料失敗:', err);
@@ -210,7 +259,9 @@ export default function Home() {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     if (!customCategories.includes(trimmed) && !DEFAULT_CATEGORIES.some(c => c.name === trimmed)) {
-      setCustomCategories(prev => [...prev, trimmed]);
+      const nextCats = [...customCategories, trimmed];
+      setCustomCategories(nextCats);
+      saveMetaCache({ defaultRates, customCategories: nextCats, customPayments });
       if (GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL !== 'YOUR_GOOGLE_SCRIPT_URL') {
         fetch(GOOGLE_SCRIPT_URL, {
           method: 'POST',
@@ -229,7 +280,9 @@ export default function Home() {
     const trimmed = newPaymentName.trim();
     if (!trimmed) return;
     if (!customPayments.includes(trimmed) && !DEFAULT_PAYMENT_METHODS.includes(trimmed)) {
-      setCustomPayments(prev => [...prev, trimmed]);
+      const nextPays = [...customPayments, trimmed];
+      setCustomPayments(nextPays);
+      saveMetaCache({ defaultRates, customCategories, customPayments: nextPays });
       if (GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL !== 'YOUR_GOOGLE_SCRIPT_URL') {
         fetch(GOOGLE_SCRIPT_URL, {
           method: 'POST',
@@ -311,21 +364,46 @@ export default function Home() {
     const rawAmt = parseFloat(form.amount) || 0;
     const sheetFormattedDate = formatDisplayDate(form.date);
     const targetId = editingId || String(Date.now());
+    const effectiveAmt = form.category === 'Share' ? rawAmt / 2 : rawAmt;
+    const calculatedHKDNum = Number((effectiveAmt * (parseFloat(form.exchangeRate) || 1)).toFixed(2));
+    const statementNum =
+      form.statementAmount !== '' && !isNaN(parseFloat(form.statementAmount))
+        ? parseFloat(form.statementAmount)
+        : '';
 
-    const updatedExpenseItem = {
+    const payloadForSheet = {
       id: targetId,
-      ...form,
+      item: form.item,
+      currency: form.currency,
       amount: rawAmt,
-      statementAmount: form.statementAmount !== '' && !isNaN(parseFloat(form.statementAmount)) ? parseFloat(form.statementAmount) : '',
-      amountHKD: parseFloat(calculatedHKD),
+      statementAmount: statementNum,
+      exchangeRate: form.exchangeRate,
+      category: form.category,
       date: sheetFormattedDate,
-      tripDate: finalTripDate
+      paymentMethod: form.paymentMethod,
+      note: form.note,
+      destination: form.destination,
+      tripDate: finalTripDate,
+      amountHKD: calculatedHKDNum
+    };
+
+    const localExpenseItem = {
+      ...payloadForSheet,
+      amount: effectiveAmt
     };
 
     if (editingId) {
-      setExpenses(prev => prev.map(item => item.id === editingId ? updatedExpenseItem : item));
+      setExpenses(prev => {
+        const next = prev.map(item => (item.id === editingId ? localExpenseItem : item));
+        saveExpensesCache(next);
+        return next;
+      });
     } else {
-      setExpenses(prev => [updatedExpenseItem, ...prev]);
+      setExpenses(prev => {
+        const next = [localExpenseItem, ...prev];
+        saveExpensesCache(next);
+        return next;
+      });
     }
 
     if (typeof window !== 'undefined') {
@@ -358,7 +436,7 @@ export default function Home() {
           method: 'POST',
           mode: 'no-cors',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updatedExpenseItem),
+          body: JSON.stringify(payloadForSheet),
         });
       } catch (err) {
         console.error('背景同步失敗:', err);
@@ -370,19 +448,22 @@ export default function Home() {
 
   const extractRawAmount = (item) => {
     if (item.amount === undefined || item.amount === null) return '';
-    const strAmt = safeStr(item.amount);
+    const strAmt = safeStr(item.amount).trim();
     if (strAmt.startsWith('=')) {
-      return strAmt.replace('=', '').split('/')[0];
+      const expr = strAmt.slice(1).trim();
+      const parts = expr.split('/');
+      return safeStr(parseFloat(parts[0]) || 0);
     }
     const numAmt = parseFloat(strAmt) || 0;
-    return item.category === 'Share' ? String(numAmt * 2) : String(numAmt);
+    return item.category === 'Share' ? String(Number((numAmt * 2).toFixed(4))) : String(numAmt);
   };
 
   const handleCopyExpenseToForm = (item, e) => {
     if (e) e.stopPropagation();
-    const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
-      ? safeStr(item.statementAmount)
-      : '';
+    const stmtVal =
+      item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null
+        ? safeStr(item.statementAmount)
+        : '';
 
     setEditingId(null);
     setForm({
@@ -404,9 +485,10 @@ export default function Home() {
 
   const handleEditExpenseItem = (item, e) => {
     if (e) e.stopPropagation();
-    const stmtVal = (item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null)
-      ? safeStr(item.statementAmount)
-      : '';
+    const stmtVal =
+      item.statementAmount !== '' && item.statementAmount !== undefined && item.statementAmount !== null
+        ? safeStr(item.statementAmount)
+        : '';
 
     setEditingId(item.id);
     setForm({
@@ -474,9 +556,10 @@ export default function Home() {
     }
 
     const rate = parseFloat(e.exchangeRate) || 1;
-    const hkdVal = (e.amountHKD !== undefined && !isNaN(parseFloat(e.amountHKD)) && parseFloat(e.amountHKD) > 0)
-      ? parseFloat(e.amountHKD)
-      : (amtNum * rate);
+    const hkdVal =
+      e.amountHKD !== undefined && !isNaN(parseFloat(e.amountHKD)) && parseFloat(e.amountHKD) > 0
+        ? parseFloat(e.amountHKD)
+        : amtNum * rate;
 
     return { amtNum, origNum, hkdVal };
   };
@@ -594,7 +677,7 @@ export default function Home() {
   return (
     <div style={{ minHeight: '100vh', backgroundColor: '#f6f3ed', padding: '16px 12px', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
       <div style={{ maxWidth: '520px', margin: '0 auto' }}>
-        
+
         <div style={{ textAlign: 'center', margin: '10px 0 20px 0' }}>
           <h1 style={{ fontSize: '20px', fontWeight: '700', color: '#4a3525', letterSpacing: '-0.02em', margin: 0 }}>
             ☕ 旅行與消費記帳
@@ -608,36 +691,36 @@ export default function Home() {
               {editingId ? '✏️ 編輯消費紀錄' : '✍️ 新增消費紀錄'}
             </h3>
             {editingId && (
-              <button 
-                type="button" 
-                onClick={cancelEditing} 
+              <button
+                type="button"
+                onClick={cancelEditing}
                 style={{ background: 'none', border: 'none', color: '#a0522d', fontSize: '12px', cursor: 'pointer', textDecoration: 'underline' }}
               >
                 取消編輯 (轉為新增)
               </button>
             )}
           </div>
-          
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <input placeholder="項目名稱 (例如: 咖啡 / 門票)" value={form.item} onChange={e => setForm({...form, item: e.target.value})} required style={inputStyle} />
-            
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px' }}>
               <select value={form.currency} onChange={e => handleCurrencyChange(e.target.value)} style={inputStyle}>
                 {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
               <div style={{ display: 'flex', gap: '4px' }}>
-                <input 
-                  type="text" 
-                  placeholder="金額 (支援 100+50)" 
-                  value={form.amount} 
-                  onChange={e => setForm({...form, amount: e.target.value})} 
-                  required 
-                  style={{ ...inputStyle, flex: 1 }} 
+                <input
+                  type="text"
+                  placeholder="金額 (支援 100+50)"
+                  value={form.amount}
+                  onChange={e => setForm({...form, amount: e.target.value})}
+                  required
+                  style={{ ...inputStyle, flex: 1 }}
                 />
-                <button 
-                  type="button" 
-                  onClick={handleEvaluateAmount} 
-                  title="計算結果" 
+                <button
+                  type="button"
+                  onClick={handleEvaluateAmount}
+                  title="計算結果"
                   style={{ background: '#e2d7c7', border: 'none', borderRadius: '10px', padding: '0 10px', fontWeight: 'bold', color: '#4a3525', cursor: 'pointer' }}
                 >
                   =
@@ -688,8 +771,8 @@ export default function Home() {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <select 
-                  value={isAddingNewCategory ? 'ADD_NEW' : form.category} 
+                <select
+                  value={isAddingNewCategory ? 'ADD_NEW' : form.category}
                   onChange={e => {
                     if (e.target.value === 'ADD_NEW') {
                       setIsAddingNewCategory(true);
@@ -697,7 +780,7 @@ export default function Home() {
                       setIsAddingNewCategory(false);
                       setForm({...form, category: e.target.value});
                     }
-                  }} 
+                  }}
                   style={inputStyle}
                 >
                   {allCategories.map(c => (
@@ -708,15 +791,15 @@ export default function Home() {
 
                 {isAddingNewCategory && (
                   <div style={{ display: 'flex', gap: '6px' }}>
-                    <input 
-                      placeholder="新類別名稱" 
-                      value={newCategoryName} 
-                      onChange={e => setNewCategoryName(e.target.value)} 
-                      style={{ ...inputStyle, padding: '8px' }} 
+                    <input
+                      placeholder="新類別名稱"
+                      value={newCategoryName}
+                      onChange={e => setNewCategoryName(e.target.value)}
+                      style={{ ...inputStyle, padding: '8px' }}
                     />
-                    <button 
-                      type="button" 
-                      onClick={handleAddNewCategory} 
+                    <button
+                      type="button"
+                      onClick={handleAddNewCategory}
                       style={{ background: '#5c4033', color: '#fff', border: 'none', borderRadius: '8px', padding: '0 10px', cursor: 'pointer', fontSize: '12px', whiteSpace: 'nowrap' }}
                     >
                       確定
@@ -726,8 +809,8 @@ export default function Home() {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <select 
-                  value={isAddingNewPayment ? 'ADD_NEW' : form.paymentMethod} 
+                <select
+                  value={isAddingNewPayment ? 'ADD_NEW' : form.paymentMethod}
                   onChange={e => {
                     if (e.target.value === 'ADD_NEW') {
                       setIsAddingNewPayment(true);
@@ -735,7 +818,7 @@ export default function Home() {
                       setIsAddingNewPayment(false);
                       setForm({...form, paymentMethod: e.target.value});
                     }
-                  }} 
+                  }}
                   style={inputStyle}
                 >
                   {allPaymentMethods.map(p => <option key={p} value={p}>💳 {p}</option>)}
@@ -744,15 +827,15 @@ export default function Home() {
 
                 {isAddingNewPayment && (
                   <div style={{ display: 'flex', gap: '6px' }}>
-                    <input 
-                      placeholder="新付款方式" 
-                      value={newPaymentName} 
-                      onChange={e => setNewPaymentName(e.target.value)} 
-                      style={{ ...inputStyle, padding: '8px' }} 
+                    <input
+                      placeholder="新付款方式"
+                      value={newPaymentName}
+                      onChange={e => setNewPaymentName(e.target.value)}
+                      style={{ ...inputStyle, padding: '8px' }}
                     />
-                    <button 
-                      type="button" 
-                      onClick={handleAddNewPayment} 
+                    <button
+                      type="button"
+                      onClick={handleAddNewPayment}
                       style={{ background: '#5c4033', color: '#fff', border: 'none', borderRadius: '8px', padding: '0 10px', cursor: 'pointer', fontSize: '12px', whiteSpace: 'nowrap' }}
                     >
                       確定
@@ -763,8 +846,8 @@ export default function Home() {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <select 
-                value={isCustomTripDate ? 'NEW' : form.tripDate} 
+              <select
+                value={isCustomTripDate ? 'NEW' : form.tripDate}
                 onChange={e => {
                   if (e.target.value === 'NEW') {
                     setIsCustomTripDate(true);
@@ -772,7 +855,7 @@ export default function Home() {
                     setIsCustomTripDate(false);
                     setForm({...form, tripDate: e.target.value});
                   }
-                }} 
+                }}
                 style={inputStyle}
               >
                 <option value="">🗓️ 選擇旅程日期...</option>
@@ -781,12 +864,12 @@ export default function Home() {
               </select>
 
               {isCustomTripDate && (
-                <input 
-                  placeholder="旅程區間 (例如: 2026/08/05-2026/08/09)" 
-                  value={customTripDate} 
-                  onChange={e => setCustomTripDate(e.target.value)} 
+                <input
+                  placeholder="旅程區間 (例如: 2026/08/05-2026/08/09)"
+                  value={customTripDate}
+                  onChange={e => setCustomTripDate(e.target.value)}
                   required
-                  style={{ ...inputStyle, borderColor: '#8c6d58' }} 
+                  style={{ ...inputStyle, borderColor: '#8c6d58' }}
                 />
               )}
             </div>
@@ -794,8 +877,8 @@ export default function Home() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                 <input type="date" value={form.date} onChange={e => setForm({...form, date: e.target.value})} style={{ ...inputStyle, flex: 1 }} />
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   onClick={() => setForm(prev => ({ ...prev, date: todayStr }))}
                   title="跳至今天"
                   style={{ background: '#e2d7c7', border: 'none', borderRadius: '8px', padding: '8px 8px', fontSize: '11px', color: '#4a3525', cursor: 'pointer', whiteSpace: 'nowrap' }}
@@ -808,17 +891,17 @@ export default function Home() {
 
             <input placeholder="備註 (選填)" value={form.note} onChange={e => setForm({...form, note: e.target.value})} style={inputStyle} />
 
-            <button 
-              type="submit" 
-              style={{ 
-                padding: '14px', 
-                background: editingId ? '#a0522d' : '#5c4033', 
-                color: '#ffffff', 
-                border: 'none', 
-                borderRadius: '12px', 
-                cursor: 'pointer', 
-                fontWeight: '600', 
-                fontSize: '15px', 
+            <button
+              type="submit"
+              style={{
+                padding: '14px',
+                background: editingId ? '#a0522d' : '#5c4033',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '12px',
+                cursor: 'pointer',
+                fontWeight: '600',
+                fontSize: '15px',
                 marginTop: '4px',
                 boxShadow: '0 4px 12px rgba(92, 64, 51, 0.2)',
                 transition: 'all 0.2s'
@@ -829,26 +912,26 @@ export default function Home() {
           </div>
         </form>
 
-        <div style={{ 
-          backgroundColor: '#f5efe6', 
+        <div style={{
+          backgroundColor: '#f5efe6',
           border: '1px solid #e6dcce',
-          color: '#4a3525', 
-          padding: '20px', 
-          borderRadius: '20px', 
+          color: '#4a3525',
+          padding: '20px',
+          borderRadius: '20px',
           marginBottom: '20px',
           boxShadow: '0 4px 15px rgba(92, 64, 51, 0.04)'
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <span style={{ fontSize: '13px', color: '#7c6a58', fontWeight: '600' }}>📊 消費總覽與分析</span>
-            <select 
-              value={filterTripDate} 
-              onChange={e => handleFilterTripDateChange(e.target.value)} 
-              style={{ 
-                padding: '6px 10px', 
-                borderRadius: '8px', 
-                border: '1px solid #d4c5b3', 
-                background: '#ffffff', 
-                color: '#4a3525', 
+            <select
+              value={filterTripDate}
+              onChange={e => handleFilterTripDateChange(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: '1px solid #d4c5b3',
+                background: '#ffffff',
+                color: '#4a3525',
                 fontSize: '12px',
                 outline: 'none'
               }}
@@ -891,9 +974,9 @@ export default function Home() {
                 當前篩選小計: HKD ${currentFilteredTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
             </div>
-            <button 
-              onClick={fetchFromGoogleSheet} 
-              disabled={isLoading} 
+            <button
+              onClick={fetchFromGoogleSheet}
+              disabled={isLoading}
               style={{ padding: '6px 12px', background: '#efe9e0', color: '#5c4033', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '500' }}
             >
               {isLoading ? '同步中...' : '🔄 重新整理'}
@@ -904,7 +987,7 @@ export default function Home() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
               <span style={{ fontSize: '12px', color: '#8c7663', fontWeight: '600' }}>🔍 依類別篩選 (點擊可多選)：</span>
               {selectedCategories.length > 0 && (
-                <button 
+                <button
                   onClick={() => setSelectedCategories([])}
                   style={{ background: 'none', border: 'none', color: '#a0522d', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' }}
                 >
@@ -953,17 +1036,17 @@ export default function Home() {
                   const isShare = e.category === 'Share';
 
                   return (
-                    <div 
-                      key={e.id || idx} 
+                    <div
+                      key={e.id || idx}
                       onClick={(evt) => handleCopyExpenseToForm(e, evt)}
                       title="點擊以複製此筆資料到新增表單"
-                      style={{ 
-                        padding: '12px 14px', 
-                        borderRadius: '12px', 
-                        backgroundColor: editingId === e.id ? '#fdf3e7' : '#ffffff', 
-                        border: editingId === e.id ? '2px solid #a0522d' : '1px solid #eee6db', 
-                        display: 'flex', 
-                        justifyContent: 'space-between', 
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '12px',
+                        backgroundColor: editingId === e.id ? '#fdf3e7' : '#ffffff',
+                        border: editingId === e.id ? '2px solid #a0522d' : '1px solid #eee6db',
+                        display: 'flex',
+                        justifyContent: 'space-between',
                         alignItems: 'center',
                         gap: '12px',
                         cursor: 'pointer',
@@ -982,7 +1065,7 @@ export default function Home() {
                           <span>•</span>
                           <span style={{ backgroundColor: '#efe9e0', color: '#5c4033', padding: '1px 6px', borderRadius: '4px' }}>{e.category}</span>
                           <span style={{ backgroundColor: '#f5efe6', color: '#735238', padding: '1px 6px', borderRadius: '4px' }}>{e.paymentMethod}</span>
-                          {e.destination && <span>• {e.destination}</span>}                      
+                          {e.destination && <span>• {e.destination}</span>}
                         </div>
                       </div>
 
@@ -1025,16 +1108,16 @@ export default function Home() {
 
               {totalPages > 1 && (
                 <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', marginTop: '20px' }}>
-                  <button 
-                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))} 
+                  <button
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
                     disabled={currentPage === 1}
                     style={{ padding: '6px 12px', borderRadius: '8px', border: '1px solid #e2d7c7', background: currentPage === 1 ? '#f6f3ed' : '#ffffff', color: '#5c4033', fontSize: '12px', cursor: currentPage === 1 ? 'not-allowed' : 'pointer' }}
                   >
                     ◀ 上一頁
                   </button>
                   <span style={{ fontSize: '12px', color: '#7c6a58' }}>第 {currentPage} / {totalPages} 頁</span>
-                  <button 
-                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} 
+                  <button
+                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
                     disabled={currentPage === totalPages}
                     style={{ padding: '6px 12px', borderRadius: '8px', border: '1px solid #e2d7c7', background: currentPage === totalPages ? '#f6f3ed' : '#ffffff', color: '#5c4033', fontSize: '12px', cursor: currentPage === totalPages ? 'not-allowed' : 'pointer' }}
                   >
